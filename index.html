@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GGC Live</title>
+<link rel="icon" href="icon.png">
+<meta name="theme-color" content="#0B0F1E">
+<style>
+  :root { --navy:#0B0F1E; --surface:#161B2E; --border:#2A3150; --text:#F2F4FA; --muted:#A3ABC4; --yellow:#FFD400; --red:#FF3B47; --green:#2BD47D; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--navy); color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 520px; margin: 0 auto; padding: 24px 20px; display: flex; flex-direction: column; gap: 16px; min-height: 100%; }
+  .brand { font-weight: 800; letter-spacing: .5px; } .brand b { color: var(--yellow); font-size: 22px; } .brand span { font-size: 13px; margin-left: 6px; }
+  h1 { margin: 8px 0 0; font-size: 32px; line-height: 1.1; }
+  p { margin: 0; color: var(--muted); }
+  label { font-size: 13px; color: var(--muted); font-weight: 600; }
+  input { width: 100%; min-height: 48px; border-radius: 10px; border: 1px solid var(--border); background: var(--navy); color: var(--text); padding: 0 14px; font-size: 16px; }
+  button { min-height: 52px; border: 0; border-radius: 12px; font-size: 17px; font-weight: 700; cursor: pointer; }
+  .primary { background: var(--yellow); color: var(--navy); }
+  .ghost { background: var(--surface); color: var(--text); }
+  .danger { background: transparent; color: #FF6B74; border: 1px solid var(--red); }
+  .err { color: var(--yellow); font-weight: 600; }
+  #live { position: fixed; inset: 0; background: #000; display: none; }
+  #live video { width: 100%; height: 100%; object-fit: cover; }
+  .pill { position: absolute; top: max(12px, env(safe-area-inset-top)); left: 12px; padding: 8px 12px; border-radius: 999px; background: rgba(11,15,30,.8); font-size: 13px; font-weight: 600; }
+  .bar { position: absolute; left: 12px; right: 12px; bottom: max(20px, env(safe-area-inset-bottom)); display: flex; gap: 8px; }
+  .bar button { flex: 1; background: rgba(11,15,30,.85); color: var(--text); font-size: 14px; min-height: 48px; }
+  .bar button.on { background: var(--red); }
+  /* Watch page (OBS / vMix / browser) */
+  body.watch { background: #000; overflow: hidden; }
+  #watch { position: fixed; inset: 0; display: none; }
+  #watch video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #watchMsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #889; font-size: 20px; text-align: center; padding: 20px; }
+  #tap { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); display: none; }
+</style>
+</head>
+<body>
+<div class="wrap" id="join">
+  <div class="brand"><b>GGC</b><span>LIVE · WIRELESS CAM</span></div>
+  <h1 id="title">Join the show</h1>
+  <p id="sub">Your camera goes live to the GGC Live Mixer. Works on any phone, tablet or laptop, on any network.</p>
+  <div><label for="name">Camera name</label><input id="name" maxlength="24" placeholder="e.g. Stage left"></div>
+  <p class="err" id="err"></p>
+  <div style="flex:1"></div>
+  <p style="font-size:13px">Next, allow the camera and microphone. Keep this page open and the screen on while you film.</p>
+  <button class="primary" id="start">Start camera</button>
+</div>
+
+<div id="live">
+  <video id="self" autoplay playsinline muted></video>
+  <div class="pill" id="state">● Connecting…</div>
+  <div class="bar">
+    <button id="flip">Flip</button>
+    <button id="mute">Mic</button>
+    <button id="leave" class="danger">Leave</button>
+  </div>
+</div>
+
+<div id="watch">
+  <video id="show" autoplay playsinline></video>
+  <div id="watchMsg">Waiting for the GGC Live Mixer to go live…</div>
+  <button class="primary" id="tap">Tap for sound</button>
+</div>
+
+<script src="vdoninja-sdk.min.js"></script>
+<script>
+// GGC Live camera and watch page. Uses the VDO.Ninja SDK (MPL-2.0) and VDO.Ninja's free
+// public servers; video goes device to device. Links:
+//   ?<id>       camera: publish this device's camera as stream <id> (room + slot + code)
+//   ?w=<id>     watch the show (for OBS Browser Source, vMix Web Browser, or any browser)
+const q = location.search.slice(1);
+const params = new URLSearchParams(q);
+const watchId = params.get('w');
+const camId = !watchId ? (q.split('&')[0] || '').replace(/[^a-z0-9]/gi, '').toLowerCase() : '';
+const opts = { password: false, salt: 'vdo.ninja' };
+const $ = (id) => document.getElementById(id);
+
+if (watchId) watch(watchId.replace(/[^a-z0-9]/gi, '').toLowerCase());
+else camera();
+
+function camera() {
+  const slot = (camId.match(/^[a-z0-9]{5}([123])/) || [])[1];
+  if (!camId) { $('title').textContent = 'Link incomplete'; $('sub').textContent = 'Open the camera link from the GGC Live Mixer (tap a camera tile → Share link).'; $('start').disabled = true; return; }
+  if (slot) $('title').textContent = 'Join as Cam ' + slot;
+  $('name').value = localStorage.getItem('ggc.name') || '';
+  let sdk = null, stream = null, facing = 'environment', muted = false;
+
+  const open = async () => {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    $('self').srcObject = s; $('self').style.transform = facing === 'user' ? 'scaleX(-1)' : '';
+    return s;
+  };
+  const setState = (t, ok) => { $('state').textContent = '● ' + t + (slot ? ' · Cam ' + slot : ''); $('state').style.color = ok ? 'var(--green)' : 'var(--yellow)'; };
+
+  $('start').onclick = async () => {
+    $('err').textContent = '';
+    const name = $('name').value.trim() || (slot ? 'Cam ' + slot : 'Camera');
+    localStorage.setItem('ggc.name', $('name').value.trim());
+    try { stream = await open(); } catch (e) { $('err').textContent = 'The camera and microphone are needed. Allow them in your browser settings, then try again.'; return; }
+    $('join').style.display = 'none'; $('live').style.display = 'block';
+    setState('Connecting…');
+    try { navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
+    sdk = new VDONinjaSDK(opts);
+    sdk.addEventListener('peerConnected', () => setState('Live to the mixer', true));
+    sdk.addEventListener('peerDisconnected', () => setState('Waiting for the mixer…'));
+    sdk.addEventListener('disconnected', () => setState('Reconnecting…'));
+    sdk.addEventListener('reconnected', () => setState('Waiting for the mixer…'));
+    try {
+      await sdk.connect();
+      await sdk.publish(stream, { streamID: camId, label: name });
+      setState('Waiting for the mixer…');
+    } catch (e) { setState('Could not connect. Check the internet and try again.'); }
+  };
+  $('flip').onclick = async () => {
+    const old = stream; facing = facing === 'environment' ? 'user' : 'environment';
+    try {
+      const s = await open();
+      const ov = old.getVideoTracks()[0], nv = s.getVideoTracks()[0];
+      if (sdk && ov && nv) await sdk.replaceTrack(ov, nv);
+      ov && ov.stop(); s.getAudioTracks().forEach((t) => t.stop());
+      stream = new MediaStream([nv, ...old.getAudioTracks()]); $('self').srcObject = stream;
+    } catch (e) { facing = facing === 'environment' ? 'user' : 'environment'; }
+  };
+  $('mute').onclick = () => { muted = !muted; stream && stream.getAudioTracks().forEach((t) => (t.enabled = !muted)); $('mute').textContent = muted ? 'Muted' : 'Mic'; $('mute').classList.toggle('on', muted); };
+  $('leave').onclick = async () => { try { await sdk && sdk.disconnect(); } catch (e) {} stream && stream.getTracks().forEach((t) => t.stop()); location.reload(); };
+}
+
+async function watch(id) {
+  document.body.classList.add('watch'); $('join').style.display = 'none'; $('watch').style.display = 'block';
+  const v = $('show'); const ms = new MediaStream(); v.srcObject = ms;
+  const sdk = new VDONinjaSDK(opts);
+  sdk.addEventListener('track', (e) => {
+    const t = e.detail && e.detail.track; if (!t) return;
+    ms.getTracks().filter((x) => x.kind === t.kind).forEach((x) => ms.removeTrack(x));
+    ms.addTrack(t); $('watchMsg').style.display = 'none';
+    v.play().catch(() => { v.muted = true; v.play().catch(() => {}); $('tap').style.display = 'block'; });
+  });
+  sdk.addEventListener('peerDisconnected', () => { $('watchMsg').style.display = 'flex'; });
+  $('tap').onclick = () => { v.muted = false; v.play(); $('tap').style.display = 'none'; };
+  await sdk.connect();
+  // Keep asking until the mixer is live (it may go live after this page opens).
+  let live = false; sdk.addEventListener('peerConnected', () => (live = true)); sdk.addEventListener('peerDisconnected', () => (live = false));
+  const ask = async () => { if (live) return; try { sdk.stopViewing(id); } catch (e) {} try { await sdk.view(id, { audio: true, video: true }); } catch (e) {} };
+  ask(); setInterval(ask, 15000);
+}
+</script>
+</body>
+</html>
