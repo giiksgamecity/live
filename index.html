@@ -99,6 +99,26 @@ const camId = !watchId ? (q.split('&')[0] || '').replace(/[^a-z0-9]/gi, '').toLo
 const opts = { password: false, salt: 'vdo.ninja' };
 const $ = (id) => document.getElementById(id);
 
+// Ask for camera + mic, then fall back to simpler requests so a busy or missing camera still lets the person join.
+async function getMedia(video, audio) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { const e = new Error('No media devices'); e.name = window.isSecureContext === false ? 'InsecureError' : 'NotSupportedError'; throw e; }
+  const tries = [{ video, audio }, { video: true, audio }, { video: true, audio: true }, { video: false, audio: true }, { video: true, audio: false }];
+  let first = null;
+  for (const c of tries) {
+    try { return await navigator.mediaDevices.getUserMedia(c); }
+    catch (e) { if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) throw e; if (!first) first = e; }
+  }
+  throw first;
+}
+function mediaError(e) {
+  const n = (e && e.name) || '';
+  if (/NotAllowed|Security/.test(n)) return 'The browser blocked the camera and microphone. Click the camera icon or padlock next to the address bar, choose Allow, then press Answer again. On Windows also check Settings > Privacy > Camera and Microphone, and allow desktop apps and your browser.';
+  if (/NotReadable|TrackStart|Abort/.test(n)) return 'The camera or microphone is being used by another app (for example a mixer, Zoom or Teams). Close it, then press Answer again.';
+  if (/NotFound|DevicesNotFound|Overconstrained/.test(n)) return 'No camera or microphone was found. Plug one in, then press Answer again.';
+  if (/Insecure|NotSupported/.test(n)) return 'This browser can\u2019t use the camera here. Open the link in Chrome, Edge or Safari.';
+  return 'The camera and microphone could not start (' + (n || 'unknown') + '). Press Answer to try again.';
+}
+
 if (watchId) watch(clean(watchId));
 else if (guestFeed) guest();
 else camera();
@@ -119,7 +139,7 @@ function guest() {
   const other = new Audio(); other.autoplay = true; const otherMs = new MediaStream(); other.srcObject = otherMs;
   const open = async () => {
     // A call: echo cancelling on, so the show coming out of the speaker isn't sent back.
-    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const s = await getMedia({ facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, { echoCancellation: true, noiseSuppression: true, autoGainControl: true });
     $('me').srcObject = s; $('me').style.transform = facing === 'user' ? 'scaleX(-1)' : '';
     return s;
   };
@@ -128,7 +148,7 @@ function guest() {
     $('err').textContent = '';
     const name = $('name').value.trim() || label;
     localStorage.setItem('ggc.name', $('name').value.trim());
-    try { stream = await open(); } catch (e) { $('err').textContent = 'The camera and microphone are needed. Allow them in your browser settings, then try again.'; return; }
+    try { stream = await open(); } catch (e) { console.warn('[GGC] media', e && e.name, e && e.message); $('err').textContent = mediaError(e); return; }
     $('join').style.display = 'none'; $('call').style.display = 'block';
     setState('Connecting\u2026');
     try { navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
@@ -179,7 +199,7 @@ function camera() {
   let sdk = null, stream = null, facing = 'environment', muted = false;
 
   const open = async () => {
-    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const s = await getMedia({ facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, { echoCancellation: false, noiseSuppression: false, autoGainControl: false });
     $('self').srcObject = s; $('self').style.transform = facing === 'user' ? 'scaleX(-1)' : '';
     return s;
   };
@@ -189,7 +209,7 @@ function camera() {
     $('err').textContent = '';
     const name = $('name').value.trim() || (slot ? 'Cam ' + slot : 'Camera');
     localStorage.setItem('ggc.name', $('name').value.trim());
-    try { stream = await open(); } catch (e) { $('err').textContent = 'The camera and microphone are needed. Allow them in your browser settings, then try again.'; return; }
+    try { stream = await open(); } catch (e) { console.warn('[GGC] media', e && e.name, e && e.message); $('err').textContent = mediaError(e); return; }
     $('join').style.display = 'none'; $('live').style.display = 'block';
     setState('Connecting…');
     try { navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
