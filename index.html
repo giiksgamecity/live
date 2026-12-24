@@ -100,9 +100,9 @@ const opts = { password: false, salt: 'vdo.ninja' };
 const $ = (id) => document.getElementById(id);
 
 // Ask for camera + mic, then fall back to simpler requests so a busy or missing camera still lets the person join.
-async function getMedia(video, audio) {
+async function getMedia(video, audio, needVideo) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { const e = new Error('No media devices'); e.name = window.isSecureContext === false ? 'InsecureError' : 'NotSupportedError'; throw e; }
-  const tries = [{ video, audio }, { video: true, audio }, { video: true, audio: true }, { video: false, audio: true }, { video: true, audio: false }];
+  const tries = [{ video, audio }, { video: true, audio }, { video: true, audio: true }, { video: false, audio: true }, { video: true, audio: false }].filter((c) => !needVideo || c.video);
   let first = null;
   for (const c of tries) {
     try { return await navigator.mediaDevices.getUserMedia(c); }
@@ -199,7 +199,7 @@ function camera() {
   let sdk = null, stream = null, facing = 'environment', muted = false;
 
   const open = async () => {
-    const s = await getMedia({ facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, { echoCancellation: false, noiseSuppression: false, autoGainControl: false });
+    const s = await getMedia({ facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, true);
     $('self').srcObject = s; $('self').style.transform = facing === 'user' ? 'scaleX(-1)' : '';
     return s;
   };
