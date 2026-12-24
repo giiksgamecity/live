@@ -32,6 +32,12 @@
   #watch { position: fixed; inset: 0; display: none; }
   #watch video { width: 100%; height: 100%; object-fit: contain; background: #000; }
   #watchMsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #889; font-size: 20px; text-align: center; padding: 20px; }
+  /* Guest call page */
+  #call { position: fixed; inset: 0; background: #000; display: none; }
+  #call #showv { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #call #me { position: absolute; right: 12px; top: max(12px, env(safe-area-inset-top)); width: 28vw; max-width: 180px; aspect-ratio: 3/4; object-fit: cover; border-radius: 12px; border: 2px solid var(--border); background: #111; }
+  #callMsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #aab; font-size: 18px; text-align: center; padding: 24px; pointer-events: none; }
+  .answer { background: linear-gradient(#5BE38F, #22B35E); color: #062; }
   #tap { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); display: none; }
 </style>
 </head>
@@ -57,6 +63,18 @@
   </div>
 </div>
 
+<div id="call">
+  <video id="showv" autoplay playsinline></video>
+  <video id="me" autoplay playsinline muted></video>
+  <div id="callMsg">Connecting to the show…</div>
+  <div class="pill" id="cstate">● Connecting…</div>
+  <div class="bar">
+    <button id="cflip">Flip</button>
+    <button id="cmute">Mic</button>
+    <button id="cleave" class="danger">Hang up</button>
+  </div>
+  <button class="primary" id="ctap" style="position:absolute;bottom:90px;left:50%;transform:translateX(-50%);display:none">Tap for sound</button>
+</div>
 <div id="watch">
   <video id="show" autoplay playsinline></video>
   <div id="watchMsg">Waiting for the GGC Live Mixer to go live…</div>
@@ -69,15 +87,89 @@
 // public servers; video goes device to device. Links:
 //   ?<id>       camera: publish this device's camera as stream <id> (room + slot + code)
 //   ?w=<id>     watch the show (for OBS Browser Source, vMix Web Browser, or any browser)
+//   ?<id>&g=<feed>&o=<other>  guest call: publish camera + mic as <id>, watch the show feed, hear the other guest
 const q = location.search.slice(1);
 const params = new URLSearchParams(q);
 const watchId = params.get('w');
+const clean = (v) => (v || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+const guestFeed = clean(params.get('g'));
+const otherGuest = clean(params.get('o'));
 const camId = !watchId ? (q.split('&')[0] || '').replace(/[^a-z0-9]/gi, '').toLowerCase() : '';
+
 const opts = { password: false, salt: 'vdo.ninja' };
 const $ = (id) => document.getElementById(id);
 
-if (watchId) watch(watchId.replace(/[^a-z0-9]/gi, '').toLowerCase());
+if (watchId) watch(clean(watchId));
+else if (guestFeed) guest();
 else camera();
+
+function guest() {
+  const slot = (camId.match(/^[a-z0-9]{5}([45])/) || [])[1];
+  const label = slot ? 'Guest ' + (Number(slot) - 3) : 'Guest';
+  document.querySelector('.brand span').textContent = 'LIVE CALL';
+  $('title').innerHTML = 'You\u2019re invited<br>to join the show';
+  $('sub').textContent = 'You\u2019ll see the show and talk with the host. Wear headphones if you can.';
+  $('name').placeholder = 'Shown to the host';
+  document.querySelector('label[for=name]').textContent = 'Your name';
+  $('start').textContent = 'Answer'; $('start').className = 'answer';
+  $('start').previousElementSibling.textContent = 'Next, allow the camera and microphone. The host can put you on the live show, so be ready to be seen and heard.';
+  $('name').value = localStorage.getItem('ggc.name') || '';
+  let sdk = null, stream = null, facing = 'user', muted = false;
+  const show = new MediaStream(); $('showv').srcObject = show;
+  const other = new Audio(); other.autoplay = true; const otherMs = new MediaStream(); other.srcObject = otherMs;
+  const open = async () => {
+    // A call: echo cancelling on, so the show coming out of the speaker isn't sent back.
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    $('me').srcObject = s; $('me').style.transform = facing === 'user' ? 'scaleX(-1)' : '';
+    return s;
+  };
+  const setState = (t, ok) => { $('cstate').textContent = '\u25cf ' + t + ' \u00b7 ' + label; $('cstate').style.color = ok ? 'var(--green)' : 'var(--yellow)'; };
+  $('start').onclick = async () => {
+    $('err').textContent = '';
+    const name = $('name').value.trim() || label;
+    localStorage.setItem('ggc.name', $('name').value.trim());
+    try { stream = await open(); } catch (e) { $('err').textContent = 'The camera and microphone are needed. Allow them in your browser settings, then try again.'; return; }
+    $('join').style.display = 'none'; $('call').style.display = 'block';
+    setState('Connecting\u2026');
+    try { navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
+    sdk = new VDONinjaSDK(opts);
+    let host = false;
+    sdk.addEventListener('track', (e) => {
+      const d = e.detail || {}; const t = d.track; if (!t) return;
+      const from = clean(d.streamID || d.streamId || '');
+      if (otherGuest && from === otherGuest) { if (t.kind === 'audio') { otherMs.getAudioTracks().forEach((x) => otherMs.removeTrack(x)); otherMs.addTrack(t); other.play().catch(() => {}); } return; }
+      show.getTracks().filter((x) => x.kind === t.kind).forEach((x) => show.removeTrack(x));
+      show.addTrack(t); $('callMsg').style.display = 'none'; host = true; setState('On the call with the host', true);
+      $('showv').play().catch(() => { $('showv').muted = true; $('showv').play().catch(() => {}); $('ctap').style.display = 'block'; });
+    });
+    sdk.addEventListener('disconnected', () => setState('Reconnecting\u2026'));
+    try {
+      await sdk.connect();
+      await sdk.publish(stream, { streamID: camId, label: name });
+      setState('Waiting for the host\u2026');
+    } catch (e) { setState('Could not connect. Check the internet and try again.'); return; }
+    // Keep asking for the show (the host's phone sends it once a guest has joined) and the other guest's voice.
+    const ask = async (id, video) => { try { sdk.stopViewing(id); } catch (e) {} try { await sdk.view(id, { audio: true, video }); } catch (e) {} };
+    const tick = () => {
+      if (show.getVideoTracks().length === 0 || show.getVideoTracks()[0].readyState === 'ended') { host = false; $('callMsg').style.display = 'flex'; $('callMsg').textContent = 'Waiting for the host to pick up\u2026'; ask(guestFeed, true); }
+      if (otherGuest && (otherMs.getAudioTracks().length === 0 || otherMs.getAudioTracks()[0].readyState === 'ended')) ask(otherGuest, false);
+    };
+    tick(); setInterval(tick, 10000);
+  };
+  $('ctap').onclick = () => { $('showv').muted = false; $('showv').play(); $('ctap').style.display = 'none'; };
+  $('cflip').onclick = async () => {
+    const old = stream; facing = facing === 'environment' ? 'user' : 'environment';
+    try {
+      const s = await open();
+      const ov = old.getVideoTracks()[0], nv = s.getVideoTracks()[0];
+      if (sdk && ov && nv) await sdk.replaceTrack(ov, nv);
+      ov && ov.stop(); s.getAudioTracks().forEach((t) => t.stop());
+      stream = new MediaStream([nv, ...old.getAudioTracks()]); $('me').srcObject = stream;
+    } catch (e) { facing = facing === 'environment' ? 'user' : 'environment'; }
+  };
+  $('cmute').onclick = () => { muted = !muted; stream && stream.getAudioTracks().forEach((t) => (t.enabled = !muted)); $('cmute').textContent = muted ? 'Muted' : 'Mic'; $('cmute').classList.toggle('on', muted); };
+  $('cleave').onclick = async () => { try { await sdk && sdk.disconnect(); } catch (e) {} stream && stream.getTracks().forEach((t) => t.stop()); location.reload(); };
+}
 
 function camera() {
   const slot = (camId.match(/^[a-z0-9]{5}([123])/) || [])[1];
