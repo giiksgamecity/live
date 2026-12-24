@@ -174,7 +174,7 @@ function guest() {
       if (show.getVideoTracks().length === 0 || show.getVideoTracks()[0].readyState === 'ended') { host = false; $('callMsg').style.display = 'flex'; $('callMsg').textContent = 'Waiting for the host to pick up\u2026'; ask(guestFeed, true); }
       if (otherGuest && (otherMs.getAudioTracks().length === 0 || otherMs.getAudioTracks()[0].readyState === 'ended')) ask(otherGuest, false);
     };
-    tick(); setInterval(tick, 10000);
+    tick(); setInterval(tick, 7000);
   };
   $('ctap').onclick = () => { $('showv').muted = false; $('showv').play(); $('ctap').style.display = 'none'; };
   $('cflip').onclick = async () => {
