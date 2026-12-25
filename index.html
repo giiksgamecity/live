@@ -17,9 +17,13 @@
   label { font-size: 13px; color: var(--muted); font-weight: 600; }
   input { width: 100%; min-height: 48px; border-radius: 10px; border: 1px solid var(--border); background: var(--navy); color: var(--text); padding: 0 14px; font-size: 16px; }
   button { min-height: 52px; border: 0; border-radius: 12px; font-size: 17px; font-weight: 700; cursor: pointer; }
+  .btn { display: flex; align-items: center; justify-content: center; min-height: 52px; border-radius: 12px; font-size: 17px; font-weight: 700; text-decoration: none; }
   .primary { background: var(--yellow); color: var(--navy); }
   .ghost { background: var(--surface); color: var(--text); }
   .danger { background: transparent; color: #FF6B74; border: 1px solid var(--red); }
+  .choice { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; width: 100%; min-height: 76px; padding: 14px 18px; text-align: left; font-size: 19px; }
+  .choice small { font-size: 14px; font-weight: 500; }
+  ol { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; }
   .err { color: var(--yellow); font-weight: 600; }
   #live { position: fixed; inset: 0; background: #000; display: none; }
   #live video { width: 100%; height: 100%; object-fit: cover; }
@@ -49,8 +53,25 @@
   <div><label for="name">Camera name</label><input id="name" maxlength="24" placeholder="e.g. Stage left"></div>
   <p class="err" id="err"></p>
   <div style="flex:1"></div>
-  <p style="font-size:13px">Next, allow the camera and microphone. Keep this page open and the screen on while you film.</p>
-  <button class="primary" id="start">Start camera</button>
+  <p style="color:var(--text);font-weight:700">What do you want to show?</p>
+  <button class="primary choice" id="start"><span>My camera</span><small>Nothing to install</small></button>
+  <button class="ghost choice" id="screen" style="display:none"><span>My screen or game</span><small id="screenhelp">Nothing to install</small></button>
+  <p style="font-size:13px" id="next">Then tap Allow when your browser asks. Keep this page open and the screen on.</p>
+</div>
+
+<div class="wrap" id="getapp" style="display:none">
+  <div class="brand"><b>GGC</b><span>LIVE · SHARE YOUR GAME</span></div>
+  <h1>One quick install,<br>only the first time</h1>
+  <p>Android lets only an app show your game. After this, the link opens your game straight away.</p>
+  <ol>
+    <li>Tap Get the app, then open the download.</li>
+    <li>Tap Install. If Android asks, allow installs from this browser.</li>
+    <li>Tap Open, and you go straight to this show. Nothing to type.</li>
+  </ol>
+  <a class="btn primary" id="installapp" download>Get the app</a>
+  <a class="btn ghost" id="openapp">I have the app, join now</a>
+  <div style="flex:1"></div>
+  <button class="ghost" id="backjoin">Back</button>
 </div>
 
 <div id="live">
@@ -98,26 +119,103 @@ const camId = !watchId ? (q.split('&')[0] || '').replace(/[^a-z0-9]/gi, '').toLo
 
 const opts = { password: false, salt: 'vdo.ninja' };
 const $ = (id) => document.getElementById(id);
-
-// Ask for camera + mic, then fall back to simpler requests so a busy or missing camera still lets the person join.
+// Ask for camera + mic, falling back to simpler asks so a PC webcam, a laptop with no
+// camera, or a camera busy in another app still lets people join.
 async function getMedia(video, audio, needVideo) {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { const e = new Error('No media devices'); e.name = window.isSecureContext === false ? 'InsecureError' : 'NotSupportedError'; throw e; }
-  const tries = [{ video, audio }, { video: true, audio }, { video: true, audio: true }, { video: false, audio: true }, { video: true, audio: false }].filter((c) => !needVideo || c.video);
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) { const e = new Error('nomedia'); e.name = window.isSecureContext ? 'NotSupportedError' : 'InsecureError'; throw e; }
+  // A camera link is no use without a picture; only a guest may join with sound alone.
+  const tries = needVideo ? [{ video, audio }, { video: true, audio }, { video: true, audio: false }]
+    : [{ video, audio }, { video: true, audio }, { video: true, audio: true }, { video: false, audio: true }, { video: true, audio: false }];
   let first = null;
   for (const c of tries) {
-    try { return await navigator.mediaDevices.getUserMedia(c); }
-    catch (e) { if (e && (e.name === 'NotAllowedError' || e.name === 'SecurityError')) throw e; if (!first) first = e; }
+    try { return await md.getUserMedia(c); } catch (e) {
+      first = first || e;
+      if (e.name === 'NotAllowedError' || e.name === 'SecurityError') throw e;
+    }
   }
   throw first;
 }
 function mediaError(e) {
   const n = (e && e.name) || '';
-  if (/NotAllowed|Security/.test(n)) return 'The browser blocked the camera and microphone. Click the camera icon or padlock next to the address bar, choose Allow, then press Answer again. On Windows also check Settings > Privacy > Camera and Microphone, and allow desktop apps and your browser.';
-  if (/NotReadable|TrackStart|Abort/.test(n)) return 'The camera or microphone is being used by another app (for example a mixer, Zoom or Teams). Close it, then press Answer again.';
-  if (/NotFound|DevicesNotFound|Overconstrained/.test(n)) return 'No camera or microphone was found. Plug one in, then press Answer again.';
-  if (/Insecure|NotSupported/.test(n)) return 'This browser can\u2019t use the camera here. Open the link in Chrome, Edge or Safari.';
-  return 'The camera and microphone could not start (' + (n || 'unknown') + '). Press Answer to try again.';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'The browser blocked the camera and microphone. Click the camera icon or padlock next to the address bar, choose Allow, then try again. On Windows also check Settings > Privacy > Camera and Microphone, and allow desktop apps and your browser.';
+  if (n === 'NotReadableError' || n === 'TrackStartError' || n === 'AbortError') return 'The camera or microphone is being used by another app (for example a mixer, Zoom or Teams). Close it, then try again.';
+  if (n === 'NotFoundError' || n === 'DevicesNotFoundError' || n === 'OverconstrainedError') return 'No camera or microphone was found. Plug one in, then try again.';
+  if (n === 'InsecureError' || n === 'NotSupportedError') return 'This browser can\u2019t use the camera here. Open the link in Chrome, Edge or Safari.';
+  return 'The camera and microphone could not start (' + (n || 'unknown error') + '). Please try again.';
 }
+
+// Sharing a game: Android needs the app (its browsers have no screen capture); computers and newer
+// iPhones can do it here.
+const APP_URL = 'GGC-Wireless-Cam.apk'; // next to this page
+const isAndroid = /Android/i.test(navigator.userAgent);
+const isIPhone = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const canScreen = !isAndroid && !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+function offerScreen(startHere) {
+  if (!isAndroid && !canScreen) {
+    if (isIPhone) $('next').textContent += ' To show a game from an iPhone, it needs iOS 27 or newer.';
+    return;
+  }
+  const b = $('screen'); b.style.display = '';
+  if (isIPhone) $('screenhelp').textContent = 'Nothing to install. Choose Share Entire Screen, then open your game. The game\u2019s own sound isn\u2019t sent.';
+  if (isAndroid) $('screenhelp').textContent = 'Play a game on this phone. Needs our free app the first time.';
+  // This link again, for the app: "app=1" also tells this page to show the install steps.
+  const query = () => {
+    const n = $('name').value.trim(); if (n) localStorage.setItem('ggc.name', n);
+    return camId + (guestFeed ? '&g=' + guestFeed : '') + (otherGuest ? '&o=' + otherGuest : '') + (n ? '&n=' + encodeURIComponent(n) : '') + '&app=1';
+  };
+  const page = () => location.origin + location.pathname + '?' + query();
+  // Opens the app on this show. A browser that finds no app comes back here to the install steps.
+  const openApp = () => {
+    location.href = 'intent://game?i=' + query() + '#Intent;scheme=ggcgame;package=com.ggc.wirelesscam;S.browser_fallback_url=' + encodeURIComponent(page()) + ';end';
+  };
+  const steps = () => { $('join').style.display = 'none'; $('getapp').style.display = ''; };
+  b.onclick = () => {
+    if (!isAndroid) return startHere();
+    openApp();
+    // Some browsers inside other apps do nothing at all.
+    setTimeout(() => { if (!document.hidden) steps(); }, 1500);
+  };
+  $('openapp').onclick = openApp;
+  $('installapp').href = APP_URL;
+  // The app picks the link up from here the first time it opens, so it joins without typing.
+  $('installapp').onclick = () => {
+    const t = page();
+    // The older way too: browsers inside other apps often have only that.
+    const old = (e) => { e.clipboardData.setData('text/plain', t); e.preventDefault(); };
+    document.addEventListener('copy', old);
+    try { document.execCommand('copy'); } catch (e) {}
+    document.removeEventListener('copy', old);
+    try { navigator.clipboard.writeText(t).catch(() => {}); } catch (e) {}
+  };
+  if (isAndroid && params.get('app')) steps();
+  $('backjoin').onclick = () => { $('getapp').style.display = 'none'; $('join').style.display = ''; };
+}
+// The screen with its sound (where the browser gives it) and the microphone, mixed into one stream.
+async function getScreen() {
+  const video = { frameRate: { ideal: 30 }, width: { max: 1920 }, height: { max: 1080 } };
+  // Safari has no sound from the screen, so asking for it must not stop the picture.
+  const scr = await navigator.mediaDevices.getDisplayMedia(isIPhone ? { video: true } : { video, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  let mic = null;
+  try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); } catch (e) { /* joins with the screen's sound only */ }
+  if (!scr.getAudioTracks().length) {
+    // Only a voice: sent as it is, because mixing can stop when the guest goes to their game.
+    const s = new MediaStream([scr.getVideoTracks()[0], ...(mic ? mic.getAudioTracks() : [])]);
+    s.voice = mic ? mic.getAudioTracks() : [];
+    s.end = () => {};
+    return s;
+  }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const out = ctx.createMediaStreamDestination();
+  const g = ctx.createGain(); g.gain.value = 0.7; ctx.createMediaStreamSource(new MediaStream(scr.getAudioTracks())).connect(g).connect(out);
+  if (mic) ctx.createMediaStreamSource(mic).connect(out);
+  ctx.resume && ctx.resume().catch(() => {});
+  const s = new MediaStream([scr.getVideoTracks()[0], out.stream.getAudioTracks()[0]]);
+  s.voice = mic ? mic.getAudioTracks() : []; // Mic button: mutes the voice, not the game
+  s.end = () => { scr.getTracks().forEach((t) => t.stop()); mic && mic.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); };
+  return s;
+}
+function screenError(e) { return e && e.name === 'NotAllowedError' ? 'Your screen isn\u2019t shared yet. Tap My screen or game again and allow it.' : 'This browser could not share the screen (' + ((e && e.name) || 'unknown error') + ').'; }
 
 if (watchId) watch(clean(watchId));
 else if (guestFeed) guest();
@@ -131,9 +229,9 @@ function guest() {
   $('sub').textContent = 'You\u2019ll see the show and talk with the host. Wear headphones if you can.';
   $('name').placeholder = 'Shown to the host';
   document.querySelector('label[for=name]').textContent = 'Your name';
-  $('start').textContent = 'Answer'; $('start').className = 'answer';
-  $('start').previousElementSibling.textContent = 'Next, allow the camera and microphone. The host can put you on the live show, so be ready to be seen and heard.';
-  $('name').value = localStorage.getItem('ggc.name') || '';
+  $('start').className = 'answer choice';
+  $('next').textContent = 'Then tap Allow when your browser asks. The host can put you on the live show, so be ready to be seen and heard.';
+  $('name').value = localStorage.getItem('ggc.name') || (params.get('n') || '').slice(0, 24);
   let sdk = null, stream = null, facing = 'user', muted = false;
   const show = new MediaStream(); $('showv').srcObject = show;
   const other = new Audio(); other.autoplay = true; const otherMs = new MediaStream(); other.srcObject = otherMs;
@@ -144,11 +242,12 @@ function guest() {
     return s;
   };
   const setState = (t, ok) => { $('cstate').textContent = '\u25cf ' + t + ' \u00b7 ' + label; $('cstate').style.color = ok ? 'var(--green)' : 'var(--yellow)'; };
-  $('start').onclick = async () => {
+  let sharing = false;
+  const go = async (get) => {
     $('err').textContent = '';
     const name = $('name').value.trim() || label;
     localStorage.setItem('ggc.name', $('name').value.trim());
-    try { stream = await open(); } catch (e) { console.warn('[GGC] media', e && e.name, e && e.message); $('err').textContent = mediaError(e); return; }
+    try { stream = await get(); } catch (e) { console.warn('[GGC] media', e && e.name, e && e.message); $('err').textContent = sharing ? screenError(e) : mediaError(e); return; }
     $('join').style.display = 'none'; $('call').style.display = 'block';
     setState('Connecting\u2026');
     try { navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
@@ -176,6 +275,13 @@ function guest() {
     };
     tick(); setInterval(tick, 7000);
   };
+  $('start').onclick = () => { sharing = false; go(open); };
+  offerScreen(() => { sharing = true; go(async () => {
+    const s = await getScreen();
+    $('me').srcObject = s; $('me').style.transform = ''; $('me').style.objectFit = 'contain'; $('cflip').style.display = 'none';
+    s.getVideoTracks()[0].onended = () => $('cleave').onclick();
+    return s;
+  }); });
   $('ctap').onclick = () => { $('showv').muted = false; $('showv').play(); $('ctap').style.display = 'none'; };
   $('cflip').onclick = async () => {
     const old = stream; facing = facing === 'environment' ? 'user' : 'environment';
@@ -187,15 +293,15 @@ function guest() {
       stream = new MediaStream([nv, ...old.getAudioTracks()]); $('me').srcObject = stream;
     } catch (e) { facing = facing === 'environment' ? 'user' : 'environment'; }
   };
-  $('cmute').onclick = () => { muted = !muted; stream && stream.getAudioTracks().forEach((t) => (t.enabled = !muted)); $('cmute').textContent = muted ? 'Muted' : 'Mic'; $('cmute').classList.toggle('on', muted); };
-  $('cleave').onclick = async () => { try { await sdk && sdk.disconnect(); } catch (e) {} stream && stream.getTracks().forEach((t) => t.stop()); location.reload(); };
+  $('cmute').onclick = () => { muted = !muted; stream && (stream.voice || stream.getAudioTracks()).forEach((t) => (t.enabled = !muted)); $('cmute').textContent = muted ? 'Muted' : 'Mic'; $('cmute').classList.toggle('on', muted); };
+  $('cleave').onclick = async () => { try { await sdk && sdk.disconnect(); } catch (e) {} stream && stream.getTracks().forEach((t) => t.stop()); stream && stream.end && stream.end(); location.reload(); };
 }
 
 function camera() {
   const slot = (camId.match(/^[a-z0-9]{5}([123])/) || [])[1];
   if (!camId) { $('title').textContent = 'Link incomplete'; $('sub').textContent = 'Open the camera link from the GGC Live Mixer (tap a camera tile → Share link).'; $('start').disabled = true; return; }
   if (slot) $('title').textContent = 'Join as Cam ' + slot;
-  $('name').value = localStorage.getItem('ggc.name') || '';
+  $('name').value = localStorage.getItem('ggc.name') || (params.get('n') || '').slice(0, 24);
   let sdk = null, stream = null, facing = 'environment', muted = false;
 
   const open = async () => {
@@ -205,11 +311,12 @@ function camera() {
   };
   const setState = (t, ok) => { $('state').textContent = '● ' + t + (slot ? ' · Cam ' + slot : ''); $('state').style.color = ok ? 'var(--green)' : 'var(--yellow)'; };
 
-  $('start').onclick = async () => {
+  let sharing = false;
+  const go = async (get) => {
     $('err').textContent = '';
     const name = $('name').value.trim() || (slot ? 'Cam ' + slot : 'Camera');
     localStorage.setItem('ggc.name', $('name').value.trim());
-    try { stream = await open(); } catch (e) { console.warn('[GGC] media', e && e.name, e && e.message); $('err').textContent = mediaError(e); return; }
+    try { stream = await get(); } catch (e) { console.warn('[GGC] media', e && e.name, e && e.message); $('err').textContent = sharing ? screenError(e) : mediaError(e); return; }
     $('join').style.display = 'none'; $('live').style.display = 'block';
     setState('Connecting…');
     try { navigator.wakeLock && navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
@@ -224,6 +331,13 @@ function camera() {
       setState('Waiting for the mixer…');
     } catch (e) { setState('Could not connect. Check the internet and try again.'); }
   };
+  $('start').onclick = () => { sharing = false; go(open); };
+  offerScreen(() => { sharing = true; go(async () => {
+    const s = await getScreen();
+    $('self').srcObject = s; $('self').style.transform = ''; $('self').style.objectFit = 'contain'; $('flip').style.display = 'none';
+    s.getVideoTracks()[0].onended = () => $('leave').onclick();
+    return s;
+  }); });
   $('flip').onclick = async () => {
     const old = stream; facing = facing === 'environment' ? 'user' : 'environment';
     try {
@@ -234,8 +348,8 @@ function camera() {
       stream = new MediaStream([nv, ...old.getAudioTracks()]); $('self').srcObject = stream;
     } catch (e) { facing = facing === 'environment' ? 'user' : 'environment'; }
   };
-  $('mute').onclick = () => { muted = !muted; stream && stream.getAudioTracks().forEach((t) => (t.enabled = !muted)); $('mute').textContent = muted ? 'Muted' : 'Mic'; $('mute').classList.toggle('on', muted); };
-  $('leave').onclick = async () => { try { await sdk && sdk.disconnect(); } catch (e) {} stream && stream.getTracks().forEach((t) => t.stop()); location.reload(); };
+  $('mute').onclick = () => { muted = !muted; stream && (stream.voice || stream.getAudioTracks()).forEach((t) => (t.enabled = !muted)); $('mute').textContent = muted ? 'Muted' : 'Mic'; $('mute').classList.toggle('on', muted); };
+  $('leave').onclick = async () => { try { await sdk && sdk.disconnect(); } catch (e) {} stream && stream.getTracks().forEach((t) => t.stop()); stream && stream.end && stream.end(); location.reload(); };
 }
 
 async function watch(id) {
